@@ -295,19 +295,17 @@
 
     for (let i = 0, p = 0, x = 0, y = 0; i < n; i++, p += 4) {
       const r = data[p], g = data[p + 1], b = data[p + 2];
-      const mx = g > b ? g : b;
-      const red = r - mx;
+      const red = r - Math.max(g, b);
+      const green = g - Math.max(r, b);
       const lum = (r + g + b) / 3;
       let c = 0;
-      if (r >= th.rMin && red >= th.diff) c = 1;                 // rojo intenso dominante
-      else if (r >= 250 && g >= 200 && b >= 180) c = 2;          // centro saturado (blanco)
 
-      if (c && useBg && (r - bgR[i]) < th.bgDiff && (red - bgRed[i]) < th.bgDiff &&
-          (lum - bgLum[i]) < th.bgDiff) {
-        // Rojo que ya estaba en la escena: no inicia un grupo, pero puede servir
-        // de "halo" a un núcleo brillante nuevo (láser sobre una superficie roja).
-        c = c === 1 ? 3 : 0;
-      }
+      // Detectar rojo o verde intenso
+      if (
+        (r >= th.rMin && red >= th.diff) ||
+        (g >= th.rMin && green >= th.diff)
+      ) c = 1;
+      else if (r >= 250 && g >= 200 && b >= 180) c = 2;
 
       mask[i] = c;
       score[i] = c === 1 || c === 2 ? r + (red > 0 ? red : 0) + (c === 2 ? 60 : 0) : 0;
@@ -408,11 +406,11 @@
     const rMin = th.rMin * 0.85, diffMin = th.diff * 0.5;
     let maxS = 0;
     for (let i = 0, p = 0; i < n; i++, p += 4) {
-      const r = d[p], g = d[p + 1], b = d[p + 2];
-      const red = r - (g > b ? g : b);
+      const red = r - Math.max(g, b);
+      const green = g - Math.max(r, b);
       const core = r >= 250 && g >= 200 && b >= 180;
       let v = 0;
-      if ((r >= rMin && red >= diffMin) || core) v = r + (red > 0 ? red : 0) + (core ? 60 : 0);
+      if ((r >= rMin && red >= diffMin) ||(g >= rMin && green >= diffMin) || core) v = r + (red > 0 ? red : 0) + (core ? 60 : 0);
       fineScore[i] = v;
       if (v > maxS) maxS = v;
     }
