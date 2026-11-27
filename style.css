@@ -77,7 +77,10 @@ html, body {
   color: #fff;
   font-weight: 600;
   font-size: 14px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  text-align: center;
+  line-height: 1.35;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s, transform 0.2s;
@@ -345,6 +348,153 @@ input[type="range"]::-moz-range-thumb {
 .switch input:focus-visible + .track { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 
 .switch-text small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+/* ---------- Imagen activa (chip arriba a la derecha) ---------- */
+.chip {
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 48vw;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chip svg { flex-shrink: 0; }
+
+.chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip:active { transform: scale(0.97); }
+
+.btn .btn-text { margin-left: 8px; }
+
+/* ---------- Hoja con la lista de imágenes ---------- */
+.sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.sheet-card {
+  width: min(560px, 100%);
+  max-height: 86%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 16px calc(16px + var(--safe-bottom));
+  border-radius: 22px 22px 0 0;
+  background: #14141a;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.5);
+  animation: sheet-in 0.22s ease-out;
+}
+
+@keyframes sheet-in {
+  from { transform: translateY(40px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sheet-head h2 { font-size: 20px; }
+.sheet-head .btn.icon { width: 40px; height: 40px; }
+
+.sheet-hint { font-size: 13px; color: var(--muted); line-height: 1.4; }
+
+.project-list {
+  list-style: none;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: grid;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.project {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+
+.project.active {
+  border-color: rgba(255, 59, 59, 0.7);
+  background: rgba(255, 59, 59, 0.1);
+}
+
+.project-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  appearance: none;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+
+.thumb {
+  width: 72px;
+  height: 52px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: #23232c;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.project-info { min-width: 0; display: grid; gap: 3px; }
+
+.project-info strong {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-info small { color: var(--muted); font-size: 12px; }
+
+.project-info .tag {
+  color: var(--accent-2);
+  font-weight: 600;
+}
+
+.project .btn.icon { width: 40px; height: 40px; border-radius: 12px; }
 
 /* ---------- Pantalla inicial ---------- */
 .start {

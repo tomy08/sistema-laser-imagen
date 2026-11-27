@@ -51,6 +51,13 @@
   const sensVal = $('sensitivityVal');
   const dwellVal = $('dwellVal');
   const sizeVal = $('circleSizeVal');
+  const retakePhotoBtn = $('retakePhoto');
+  const projectChip = $('projectChip');
+  const projectNameEl = $('projectName');
+  const projectsSheet = $('projectsSheet');
+  const closeProjectsBtn = $('closeProjects');
+  const newProjectBtn = $('newProject');
+  const projectList = $('projectList');
 
   // ---------- Constantes ----------
   const PROC_LONG_SIDE = 400;      // lado mayor del análisis rápido (px)
@@ -61,7 +68,8 @@
   const DUPLICATE_RADIUS = 0.02;   // no guardar dos puntos más cerca que esto
   const SMOOTHING = 0.45;          // suavizado del marcador (0..1)
   const SETTINGS_KEY = 'laserSpotSettings.v2';
-  const POINTS_KEY = 'laserSpotPoints.v1';
+  const OLD_POINTS_KEY = 'laserSpotPoints.v1'; // versión anterior (una sola lista)
+  const ACTIVE_KEY = 'laserSpotActiveProject';
 
   // ---------- Ajustes (persisten en el navegador) ----------
   const settings = { sensitivity: 55, dwellSec: 1.5, circleSize: 16 };
@@ -74,16 +82,52 @@
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {}
   }
 
-  // ---------- Puntos guardados ----------
-  let points = [];
-  try {
-    const saved = JSON.parse(localStorage.getItem(POINTS_KEY) || '[]');
-    if (Array.isArray(saved)) points = saved.filter((p) => p && isFinite(p.x) && isFinite(p.y));
-  } catch (_) {}
+  // ---------- Base de datos local (IndexedDB) ----------
+  // Cada "imagen" (proyecto) = { id, name, points: [{x,y}], photo: Blob|null,
+  //                              thumb: dataURL|null, created, updated }
+  const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const DB = {
+    db: null,
+    async open() {
+      if (typeof indexedDB === 'undefined') return;
+      try {
+        const r = indexedDB.open('laserSpot', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('projects', { keyPath: 'id' });
+        this.db = await reqP(r);
+      } catch (_) { this.db = null; }
+    },
+    store(mode) { return this.db.transaction('projects', mode).objectStore('projects'); },
+    async all() { return this.db ? reqP(this.store('readonly').getAll()) : []; },
+    async put(p) { if (this.db) await reqP(this.store('readwrite').put(p)); },
+    async del(id) { if (this.db) await reqP(this.store('readwrite').delete(id)); },
+  };
+
+  // ---------- Imágenes (proyectos) y sus puntos ----------
+  let projects = [];
+  let active = null;   // imagen en uso
+  let points = [];     // = active.points (mismo arreglo)
+
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+  function makeProject(name, pts = []) {
+    const now = Date.now();
+    return { id: newId(), name, points: pts, photo: null, thumb: null, created: now, updated: now };
+  }
+
+  function persist(p) {
+    p.updated = Date.now();
+    DB.put(p).catch(() => toast('No se pudo guardar en el celular', true));
+  }
 
   function savePoints() {
-    try { localStorage.setItem(POINTS_KEY, JSON.stringify(points)); } catch (_) {}
     countEl.textContent = points.length;
+    if (active) persist(active);
+  }
+
+  function nextDefaultName() {
+    let n = projects.length + 1;
+    while (projects.some((p) => p.name === `Imagen ${n}`)) n++;
+    return `Imagen ${n}`;
   }
 
   // ---------- Utilidades ----------
@@ -160,6 +204,11 @@
   const pctx = photo.getContext('2d');
   let photoReady = false;
   let photoTime = 0;
+  // Foto guardada de la imagen activa (fondo del editor y de la exportación)
+  const projPhoto = document.createElement('canvas');
+  const ppctx = projPhoto.getContext('2d');
+  let projPhotoReady = false;
+  let photoLoadToken = 0;
 
   let pw = 0, ph = 0;          // tamaño del análisis rápido
   let sx = 1, sy = 1;          // factor proc -> píxeles reales del video
@@ -440,6 +489,8 @@
       return;
     }
     points.push({ x: nx, y: ny });
+    // La primera vez, la escena actual pasa a ser la foto de esta imagen
+    if (!projPhotoReady && (photoReady || capturePhoto())) setProjectPhoto(photo);
     savePoints();
     state.highlight = { idx: points.length - 1, until: now + 900 };
     toast(`Punto ${points.length} guardado`);
@@ -453,6 +504,56 @@
     if (photo.width !== vw || photo.height !== vh) { photo.width = vw; photo.height = vh; }
     pctx.drawImage(video, 0, 0, vw, vh);
     photoReady = true;
+    return true;
+  }
+
+  /** Copia una imagen como foto de la imagen activa y la guarda (JPEG + miniatura). */
+  function setProjectPhoto(src) {
+    const w = src.width, h = src.height;
+    if (!w || !h) return;
+    projPhoto.width = w; projPhoto.height = h;
+    ppctx.drawImage(src, 0, 0, w, h);
+    projPhotoReady = true;
+    photoLoadToken++; // descarta cargas pendientes de otra foto
+
+    const proj = active;
+    const t = document.createElement('canvas');
+    t.width = 160; t.height = Math.max(1, Math.round((160 * h) / w));
+    t.getContext('2d').drawImage(src, 0, 0, t.width, t.height);
+    try { proj.thumb = t.toDataURL('image/jpeg', 0.7); } catch (_) {}
+    projPhoto.toBlob((blob) => {
+      if (!blob) return;
+      proj.photo = blob;
+      persist(proj);
+    }, 'image/jpeg', 0.9);
+  }
+
+  /** Carga la foto guardada de una imagen en el canvas projPhoto. */
+  async function loadProjectPhoto(p) {
+    const token = ++photoLoadToken;
+    projPhotoReady = false;
+    if (!p || !p.photo) return;
+    const url = URL.createObjectURL(p.photo);
+    try {
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+      if (token !== photoLoadToken) return;
+      projPhoto.width = img.naturalWidth;
+      projPhoto.height = img.naturalHeight;
+      ppctx.drawImage(img, 0, 0);
+      projPhotoReady = true;
+    } catch (_) {
+      /* foto dañada: se tomará una nueva */
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  /** Asegura que la imagen activa tenga foto (si no, usa la escena actual). */
+  function ensureProjectPhoto() {
+    if (projPhotoReady) return true;
+    if (!photoReady && !capturePhoto()) return false;
+    setProjectPhoto(photo);
     return true;
   }
 
@@ -581,11 +682,11 @@
     octx.clearRect(0, 0, cw, ch);
 
     // Modo edición: foto congelada + puntos
-    if (edit.active && photoReady) {
-      const m = getMapping(photo.width, photo.height);
+    if (edit.active && projPhotoReady) {
+      const m = getMapping(projPhoto.width, projPhoto.height);
       octx.save();
       if (state.mirrored) { octx.translate(cw, 0); octx.scale(-1, 1); }
-      octx.drawImage(photo, m.ox, m.oy, m.iw * m.scale, m.ih * m.scale);
+      octx.drawImage(projPhoto, m.ox, m.oy, m.iw * m.scale, m.ih * m.scale);
       octx.restore();
       drawPoints(m, now);
       return;
@@ -731,20 +832,20 @@
   // ---------- Exportar imagen ----------
   function exportImage() {
     if (!points.length) { toast('Todavía no hay puntos guardados', true); return; }
-    if (!photoReady && !capturePhoto()) { toast('La cámara todavía no está lista', true); return; }
+    if (!ensureProjectPhoto()) { toast('La cámara todavía no está lista', true); return; }
 
-    const W = photo.width, H = photo.height;
+    const W = projPhoto.width, H = projPhoto.height;
     const c = document.createElement('canvas');
     c.width = W; c.height = H;
     const ctx = c.getContext('2d');
-    ctx.drawImage(photo, 0, 0);
+    ctx.drawImage(projPhoto, 0, 0);
 
     const r = Math.max(6, Math.round(Math.max(W, H) * 0.011));
     points.forEach((p, i) => drawSavedPoint(ctx, p.x * W, p.y * H, r, i + 1, false));
 
     // Pie con cantidad de puntos y fecha
     const now = new Date();
-    const label = `${points.length} punto${points.length === 1 ? '' : 's'} · ${now.toLocaleString('es-AR')}`;
+    const label = `${active.name} · ${points.length} punto${points.length === 1 ? '' : 's'} · ${now.toLocaleString('es-AR')}`;
     const fs = Math.max(14, Math.round(H * 0.028));
     ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
     const pad = fs * 0.6;
@@ -756,7 +857,9 @@
     ctx.fillText(label, pad * 2, H - pad * 2 - fs / 2);
 
     const pad2 = (n) => String(n).padStart(2, '0');
-    const name = `puntos-laser-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.png`;
+    const slug = active.name.normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 40) || 'imagen';
+    const name = `${slug}-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.png`;
 
     c.toBlob(async (blob) => {
       if (!blob) { toast('No se pudo crear la imagen', true); return; }
@@ -764,7 +867,7 @@
       const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
       // En iPhone, "Compartir" permite "Guardar imagen" en Fotos
       if (isIOS && file && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: 'Puntos láser' }); return; }
+        try { await navigator.share({ files: [file], title: active.name }); return; }
         catch (e) { if (e && e.name === 'AbortError') return; }
       }
       const url = URL.createObjectURL(blob);
@@ -781,7 +884,7 @@
 
   // ---------- Editor de puntos ----------
   function enterEdit() {
-    if (!photoReady && !capturePhoto()) { toast('La cámara todavía no está lista', true); return; }
+    if (!ensureProjectPhoto()) { toast('La cámara todavía no está lista', true); return; }
     edit.active = true;
     edit.selected = -1;
     edit.drag = null;
@@ -827,9 +930,9 @@
   }
 
   overlay.addEventListener('pointerdown', (e) => {
-    if (!edit.active || !photoReady) return;
+    if (!edit.active || !projPhotoReady) return;
     e.preventDefault();
-    const m = getMapping(photo.width, photo.height);
+    const m = getMapping(projPhoto.width, projPhoto.height);
     const { x, y } = pointerPos(e);
     const idx = hitTest(x, y, m);
     if (idx >= 0) {
@@ -856,7 +959,7 @@
     const { x, y } = pointerPos(e);
     if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < 6) return;
     d.moved = true;
-    const n = toNormalized(x, y, getMapping(photo.width, photo.height));
+    const n = toNormalized(x, y, getMapping(projPhoto.width, projPhoto.height));
     points[d.idx] = { x: clamp(n.x, 0, 1), y: clamp(n.y, 0, 1) };
   });
 
@@ -881,8 +984,8 @@
 
   clearPointsBtn.addEventListener('click', () => {
     if (!points.length) return;
-    if (!confirm(`¿Borrar los ${points.length} puntos guardados?`)) return;
-    points = [];
+    if (!confirm(`¿Borrar los ${points.length} puntos de "${active.name}"?`)) return;
+    points.length = 0;
     edit.selected = -1;
     savePoints();
     updateEditButtons();
@@ -893,6 +996,175 @@
   openPointsBtn.addEventListener('click', enterEdit);
   exportBtn.addEventListener('click', exportImage);
   exportBtn2.addEventListener('click', exportImage);
+
+  retakePhotoBtn.addEventListener('click', () => {
+    if (!confirm(`¿Reemplazar la foto de "${active.name}" por lo que ve la cámara ahora? Los puntos se mantienen.`)) return;
+    if (!capturePhoto()) { toast('La cámara todavía no está lista', true); return; }
+    setProjectPhoto(photo);
+    toast('Foto actualizada');
+  });
+
+  // ---------- Imágenes: elegir, crear, renombrar, borrar ----------
+  async function setActive(p) {
+    active = p;
+    points = p.points;
+    edit.selected = -1;
+    state.highlight = null;
+    state.dwell = null;
+    projectNameEl.textContent = p.name;
+    countEl.textContent = points.length;
+    try { localStorage.setItem(ACTIVE_KEY, p.id); } catch (_) {}
+    await loadProjectPhoto(p);
+  }
+
+  function formatDate(ts) {
+    const d = new Date(ts);
+    return d.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) + ' ' +
+      d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  const ICON_EDIT = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const ICON_TRASH = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>';
+
+  function renderProjects() {
+    projectList.textContent = '';
+    const sorted = [...projects].sort((a, b) => b.updated - a.updated);
+    for (const p of sorted) {
+      const li = document.createElement('li');
+      li.className = 'project' + (p === active ? ' active' : '');
+
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'project-open';
+      let thumb;
+      if (p.thumb) {
+        thumb = document.createElement('img');
+        thumb.src = p.thumb;
+        thumb.alt = '';
+      } else {
+        thumb = document.createElement('div');
+        thumb.textContent = 'Sin foto';
+      }
+      thumb.className = 'thumb';
+      const info = document.createElement('div');
+      info.className = 'project-info';
+      const strong = document.createElement('strong');
+      strong.textContent = p.name;  // textContent: el nombre nunca se interpreta como HTML
+      const small = document.createElement('small');
+      small.textContent = `${p.points.length} punto${p.points.length === 1 ? '' : 's'} · ${formatDate(p.updated)}`;
+      if (p === active) {
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = ' · en uso';
+        small.appendChild(tag);
+      }
+      info.append(strong, small);
+      open.append(thumb, info);
+      open.addEventListener('click', async () => {
+        if (edit.active) exitEdit();
+        await setActive(p);
+        closeProjects();
+        toast(`Usando "${p.name}"`, true);
+      });
+
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'btn icon';
+      rename.setAttribute('aria-label', `Renombrar ${p.name}`);
+      rename.innerHTML = ICON_EDIT;
+      rename.addEventListener('click', () => {
+        const name = askName('Nuevo nombre', p.name);
+        if (!name) return;
+        p.name = name;
+        persist(p);
+        if (p === active) projectNameEl.textContent = name;
+        renderProjects();
+      });
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn icon danger';
+      del.setAttribute('aria-label', `Borrar ${p.name}`);
+      del.innerHTML = ICON_TRASH;
+      del.addEventListener('click', async () => {
+        if (!confirm(`¿Borrar "${p.name}" con sus ${p.points.length} puntos? No se puede deshacer.`)) return;
+        projects = projects.filter((q) => q !== p);
+        DB.del(p.id).catch(() => {});
+        if (!projects.length) {
+          const fresh = makeProject('Imagen 1');
+          projects.push(fresh);
+          persist(fresh);
+        }
+        if (p === active) {
+          if (edit.active) exitEdit();
+          await setActive([...projects].sort((a, b) => b.updated - a.updated)[0]);
+        }
+        renderProjects();
+      });
+
+      li.append(open, rename, del);
+      projectList.appendChild(li);
+    }
+  }
+
+  function askName(title, current) {
+    const v = prompt(title, current);
+    if (v === null) return null;
+    const name = v.trim().slice(0, 60);
+    if (!name) { toast('El nombre no puede estar vacío', true); return null; }
+    return name;
+  }
+
+  function openProjects() {
+    renderProjects();
+    projectsSheet.hidden = false;
+  }
+
+  function closeProjects() { projectsSheet.hidden = true; }
+
+  projectChip.addEventListener('click', openProjects);
+  closeProjectsBtn.addEventListener('click', closeProjects);
+  projectsSheet.addEventListener('click', (e) => { if (e.target === projectsSheet) closeProjects(); });
+
+  newProjectBtn.addEventListener('click', async () => {
+    const name = askName('Nombre de la nueva imagen', nextDefaultName());
+    if (!name) return;
+    const p = makeProject(name);
+    projects.push(p);
+    persist(p);
+    if (edit.active) exitEdit();
+    await setActive(p);
+    closeProjects();
+    toast(`"${name}" creada. Apuntá el láser para guardar puntos`, true);
+  });
+
+  /** Carga las imágenes guardadas (y migra la lista de puntos de la versión anterior). */
+  async function initProjects() {
+    await DB.open();
+    try { projects = await DB.all(); } catch (_) { projects = []; }
+    projects = projects.filter((p) => p && p.id && Array.isArray(p.points));
+
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(OLD_POINTS_KEY) || 'null'); } catch (_) {}
+    if (Array.isArray(old) && old.length) {
+      const p = makeProject(nextDefaultName(), old.filter((q) => q && isFinite(q.x) && isFinite(q.y)));
+      projects.push(p);
+      persist(p);
+      try { localStorage.removeItem(OLD_POINTS_KEY); } catch (_) {}
+    }
+
+    if (!projects.length) {
+      const p = makeProject('Imagen 1');
+      projects.push(p);
+      persist(p);
+    }
+
+    let id = null;
+    try { id = localStorage.getItem(ACTIVE_KEY); } catch (_) {}
+    const chosen = projects.find((p) => p.id === id) || [...projects].sort((a, b) => b.updated - a.updated)[0];
+    await setActive(chosen);
+    if (!DB.db) toast('Este navegador no permite guardar: los puntos se perderán al cerrar', true);
+  }
 
   // ---------- Controles ----------
   function setRangeFill(input) {
@@ -968,6 +1240,7 @@
     startBtn.disabled = true;
     startError.hidden = true;
     try {
+      await projectsReady;
       await startCamera();
       startScreen.hidden = true;
       requestWakeLock();
@@ -995,6 +1268,6 @@
 
   // ---------- Inicio ----------
   syncControls();
-  countEl.textContent = points.length;
   resizeOverlay();
+  const projectsReady = initProjects();
 })();
